@@ -584,8 +584,13 @@ def build_script_content(
         taxonomy_cmd = (
             f"{drakkar_prefix}drakkar annotating -b {q(genomes_dir)} -p {q(profile)}{boost_parts} --annotation-type taxonomy\n"
         )
+        # A batch whose annotation type changed between runs (DMB0219: kegg,
+        # then the full source list) leaves tables built with the earlier
+        # setup that drakkar refuses to mix.  --rebuild-stale-annotations
+        # deletes just those and rebuilds them; it does nothing when the setup
+        # is unchanged, so it is passed on every run.
         function_cmd = (
-            f"{drakkar_prefix}drakkar annotating -B {q(annotation_file)} -p {q(profile)}{boost_parts} --annotation-type {q(drakkar_ann_flag)}\n"
+            f"{drakkar_prefix}drakkar annotating -B {q(annotation_file)} -p {q(profile)}{boost_parts} --annotation-type {q(drakkar_ann_flag)} --rebuild-stale-annotations\n"
         )
 
         def status_line(status: str) -> str:

@@ -850,6 +850,16 @@ class TestReannotateFlag:
         assert script.index("annotating --stage") < script.index("annotating --input")
         assert script.index("annotating --input") < script.index("drakkar annotating")
 
+    def test_function_run_rebuilds_stale_annotations(self):
+        script = self._script()
+        line = next(l for l in script.splitlines() if "--annotation-type function" in l)
+        assert "--rebuild-stale-annotations" in line
+        # Only the function run: taxonomy and clusters must not delete tables.
+        assert all(
+            "--rebuild-stale-annotations" not in l
+            for l in script.splitlines() if "--annotation-type clusters" in l
+        )
+
     def test_goes_straight_to_the_function_status(self):
         script = self._script()
         assert "Annotating function" in script

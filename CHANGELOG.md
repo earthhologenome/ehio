@@ -9,6 +9,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - No unreleased changes yet.
 
+## [0.13.2] - 2026-12-02
+
+### Changed
+
+- **A DMB batch whose annotation setup changed no longer goes to Error.** The function annotation run now passes `--rebuild-stale-annotations` (Drakkar 2.6.11) to `drakkar annotating`, so tables built with an earlier annotation type (e.g. DMB0219: `kegg`, then the full source list) are deleted and rebuilt instead of stopping the run with "The annotation setup changed since ...". It does nothing when the setup is unchanged. Requires Drakkar >= 2.6.11.
+
 ## [0.13.1] - 2026-10-19
 
 ### Fixed
