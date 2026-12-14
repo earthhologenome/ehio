@@ -5,10 +5,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- No unreleased changes yet.
+
+## [0.14.0] - 2026-12-14
+
 ### Changed
 
 - **`ehio binning --output` records the mapping rate of every sample mapped to each assembly.** The rates come from Drakkar's `sample_mapping_rates` and go to the new ehi-core table `assembly_mappings` (created when missing), instead of one row per entry in `assembly_samples`. A multicoverage batch of 5 samples now gives 25 rows; individual and coassembly batches get the same values as before. A mapped sample whose preprocessing is not known from the batch's entries is skipped with a warning. Requires an ehi-core that has the `assembly_mappings` table (the core still accepts the old `assembly_samples` name for older ehio versions during the transition), so deploy this release after ehi-core.
-
 ## [0.13.2] - 2026-12-02
 
 ### Changed
