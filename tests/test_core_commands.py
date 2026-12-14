@@ -107,7 +107,7 @@ class TestBinningOutput:
         )
         assert _binning_output(cataloging, assembly_core) == 0
         assert [(row["key"]["preprocessing_id"], row["values"])
-                for row in assembly_core.rows("assembly_samples")] == [
+                for row in assembly_core.rows("assembly_mappings")] == [
             ("PR00021", {"mapping_percent": 61.0}),
             ("PR00022", {"mapping_percent": 34.5}),
         ]
@@ -119,7 +119,95 @@ class TestBinningOutput:
             "EHA00405\t123456\tEHI99999:87.5\n"
         )
         assert _binning_output(cataloging, assembly_core) == 0
-        assert assembly_core.rows("assembly_samples") == []
+        assert assembly_core.rows("assembly_mappings") == []
+
+    def test_coassembly_writes_each_mapping_once(self, cataloging, assembly_core):
+        (cataloging / "cataloging.tsv").write_text(
+            "assembly\tassembly_length\tsample_mapping_rates\n"
+            "EHA00405\t123456\tEHI00011:61.0;EHI00012:34.5\n"
+        )
+        assert _binning_output(cataloging, assembly_core) == 0
+        rows = assembly_core.rows("assembly_mappings")
+        assert len(rows) == 2
+        assert [(r["key"], r["values"]) for r in rows] == [
+            ({"assembly_id": "EHA00405", "preprocessing_id": "PR00021"}, {"mapping_percent": 61.0}),
+            ({"assembly_id": "EHA00405", "preprocessing_id": "PR00022"}, {"mapping_percent": 34.5}),
+        ]
+
+    def test_entry_without_preprocessing_is_skipped(self, cataloging, assembly_core, capsys):
+        del assembly_core.batches["ABB0700"]["entries"][1]["preprocessing_code"]
+        (cataloging / "cataloging.tsv").write_text(
+            "assembly\tassembly_length\tsample_mapping_rates\n"
+            "EHA00405\t123456\tEHI00011:61.0;EHI00012:34.5\n"
+        )
+        assert _binning_output(cataloging, assembly_core) == 0
+        rows = assembly_core.rows("assembly_mappings")
+        assert len(rows) == 1
+        assert rows[0]["key"] == {"assembly_id": "EHA00405", "preprocessing_id": "PR00021"}
+        assert "preprocessing not known for mapped samples: EHI00012" in capsys.readouterr().err
+
+    def test_conflicting_preprocessing_uses_first(self, cataloging, assembly_core, capsys):
+        entries = assembly_core.batches["ABB0700"]["entries"]
+        entries.extend([dict(entries[0]), {**entries[0], "preprocessing_code": "PR00099"},
+                        {**entries[0], "preprocessing_code": "PR00099"}])
+        (cataloging / "cataloging.tsv").write_text(
+            "assembly\tassembly_length\tsample_mapping_rates\n"
+            "EHA00405\t123456\tEHI00011:61.0;EHI00012:34.5\n"
+        )
+        assert _binning_output(cataloging, assembly_core) == 0
+        rows = assembly_core.rows("assembly_mappings")
+        assert [r["key"]["preprocessing_id"] for r in rows] == ["PR00021", "PR00022"]
+        warnings = [line for line in capsys.readouterr().err.splitlines()
+                    if "conflicting preprocessing codes" in line]
+        assert len(warnings) == 1
+        assert all(value in warnings[0] for value in ("EHI00011", "PR00021", "PR00099"))
+
+    def test_multicoverage_writes_every_assembly_sample_pair(self, cataloging):
+        entries = [
+            {"assembly_code": f"EHA{i:05d}", "preprocessing_code": f"PR{i:05d}",
+             "hologenome_code": f"EHI{i:05d}"}
+            for i in range(1, 6)
+        ]
+        fake = FakeCoreClient(batches={"ABB0700": {"entries": entries}})
+        (cataloging / "cataloging.tsv").write_text(
+            "assembly\tassembly_length\tsample_mapping_rates\n" + "".join(
+                f"EHA{i:05d}\t123456\t" + ";".join(
+                    f"EHI{j:05d}:{i * 10 + j}.0" for j in range(1, 6)
+                ) + "\n" for i in range(1, 6)
+            )
+        )
+        assert _binning_output(cataloging, fake) == 0
+        rows = fake.rows("assembly_mappings")
+        assert len(rows) == 25
+        assert {(r["key"]["assembly_id"], r["key"]["preprocessing_id"],
+                 r["values"]["mapping_percent"]) for r in rows} == {
+            (f"EHA{i:05d}", f"PR{j:05d}", float(i * 10 + j))
+            for i in range(1, 6) for j in range(1, 6)
+        }
+
+    def test_individual_rates_and_missing_samples(self, cataloging, capsys):
+        entries = [
+            {"assembly_code": f"EHA{i:05d}", "preprocessing_code": f"PR{i:05d}",
+             "hologenome_code": f"EHI{i:05d}"} for i in range(1, 3)
+        ]
+        fake = FakeCoreClient(batches={"ABB0700": {"entries": entries}})
+        (cataloging / "cataloging.tsv").write_text(
+            "assembly\tassembly_length\tsample_mapping_rates\n"
+            "EHA00001\t100\tEHI00001:12.0;EHI00002:bad;EHI99999:3.0;EHI88888:bad\n"
+            "EHA00002\t100\tEHI00002:24.0;EHI99999:4.0\n"
+        )
+        assert _binning_output(cataloging, fake) == 0
+        rows = fake.rows("assembly_mappings")
+        assert [(r["key"], r["values"]) for r in rows] == [
+            ({"assembly_id": "EHA00001", "preprocessing_id": "PR00001"}, {"mapping_percent": 12.0}),
+            ({"assembly_id": "EHA00002", "preprocessing_id": "PR00002"}, {"mapping_percent": 24.0}),
+        ]
+        warnings = [line for line in capsys.readouterr().err.splitlines()
+                    if "preprocessing not known for mapped samples" in line]
+        assert len(warnings) == 1
+        assert "EHI99999" in warnings[0]
+        assert "EHI88888" in warnings[0]
+        assert "EHI00002" not in warnings[0]
 
     def test_the_batch_is_done(self, cataloging, assembly_core):
         assert _binning_output(cataloging, assembly_core) == 0

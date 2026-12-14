@@ -567,9 +567,23 @@ def _run_binning_output(args: argparse.Namespace) -> int:
 
     all_metrics: dict[str, dict] = {}
     metrics_by_entry: dict[str, dict] = {}
-    # (assembly, preprocessing, metrics) of each sample: its mapping rate is
-    # kept on the sample in the core, not on the assembly.
+    preprocessing_by_sample = {}
+    preprocessing_conflicts: dict[str, set[str]] = {}
+    for entry in entries:
+        fields = entry.get("fields", entry)
+        sample = str(fields.get(ehi_number_field) or "").strip() if ehi_number_field else ""
+        preprocessing = fields.get("preprocessing_code")
+        if sample and preprocessing:
+            first = preprocessing_by_sample.setdefault(sample, preprocessing)
+            if preprocessing != first:
+                preprocessing_conflicts.setdefault(sample, {first}).add(preprocessing)
+    for sample, codes in preprocessing_conflicts.items():
+        print(f"  Warning: conflicting preprocessing codes for sample '{sample}': "
+              f"{', '.join(sorted(codes))}; using {preprocessing_by_sample[sample]}", file=sys.stderr)
+
     sample_metrics: list[tuple[str, str | None, dict]] = []
+    seen_mappings: set[tuple[str, str]] = set()
+    missing_samples: set[str] = set()
     for entry in entries:
         fields = entry.get("fields", entry)
         entry_code = str(fields.get(entry_code_field, "") or "").strip()
@@ -591,8 +605,17 @@ def _run_binning_output(args: argparse.Namespace) -> int:
         }
         all_metrics[ehi_number] = metrics
         metrics_by_entry[entry_code] = metrics
-        preprocessing = (fields.get("preprocessing_code"))
-        sample_metrics.append((assembly_code, preprocessing, metrics))
+        for sample, rate in sample_rates.items():
+            preprocessing = preprocessing_by_sample.get(sample)
+            if not preprocessing:
+                missing_samples.add(sample)
+            elif (assembly_code, sample) not in seen_mappings:
+                seen_mappings.add((assembly_code, sample))
+                sample_metrics.append((assembly_code, preprocessing, {"assembly_mapping_rate": rate}))
+
+    if missing_samples:
+        print(f"  Warning: preprocessing not known for mapped samples: {', '.join(sorted(missing_samples))}",
+              file=sys.stderr)
 
     run_base = str(cfg.get("RUN_BASE") or "").strip()
     tsv_out: Path | None = None
@@ -602,7 +625,7 @@ def _run_binning_output(args: argparse.Namespace) -> int:
         _info(f"Output summary written to {tsv_out}")
 
     core.write(mirror.assembly_metrics(metrics_by_entry), f"Assembly metrics of batch '{args.batch}'")
-    core.write(mirror.assembly_samples(sample_metrics), f"Sample mapping rates of batch '{args.batch}'")
+    core.write(mirror.assembly_mappings(sample_metrics), f"Sample mapping rates of batch '{args.batch}'")
 
     host     = _conf(args, "host",     "SFTP_HOST",     required=True)
     user     = _conf(args, "user",     "SFTP_USER",     required=True)

@@ -47,9 +47,8 @@ ASSEMBLY_COLUMNS = {
     "bins_number":              "num_bins",
 }
 
-# What drakkar measures of each sample of an assembly, which the core keeps on
-# that sample rather than on the assembly, since a coassembly has several.
-ASSEMBLY_SAMPLE_COLUMNS = {
+# What drakkar measures of each sample mapped to an assembly.
+ASSEMBLY_MAPPING_COLUMNS = {
     "assembly_mapping_rate": "mapping_percent",
 }
 
@@ -192,19 +191,18 @@ def assembly_metrics(metrics: dict[str, dict]) -> list[Unit]:
     ]
 
 
-def assembly_samples(samples: Iterable[tuple[str | None, str | None, dict]]) -> list[Unit]:
-    """What drakkar measured of each sample of an assembly, on the sample's row:
+def assembly_mappings(samples: Iterable[tuple[str | None, str | None, dict]]) -> list[Unit]:
+    """What drakkar measured of each sample mapped to an assembly:
     (assembly code, preprocessing code, metrics).
 
-    The core only updates these rows, because which samples an assembly holds is
-    set for the whole batch at once (CoreClient.link_assembly_samples); a sample
-    whose preprocessing is not known is left out.
+    The core creates mapping rows when missing; a sample whose preprocessing
+    is not known is skipped.
     """
     units: list[Unit] = []
     for assembly, preprocessing, metrics in samples:
-        values = columns(metrics, ASSEMBLY_SAMPLE_COLUMNS)
+        values = columns(metrics, ASSEMBLY_MAPPING_COLUMNS)
         if assembly and preprocessing and values:
-            units.append([("assembly_samples", [row(
+            units.append([("assembly_mappings", [row(
                 key={"assembly_id": assembly, "preprocessing_id": preprocessing},
                 values=values,
             )])])

@@ -102,7 +102,7 @@ What each step writes to it:
 |---|---|
 | any status change (scanning, `set-status`, `stop`, done) | the batch's status |
 | `preprocessing --output` | QC and Nonpareil metrics, the ERDA URLs of the reads and host BAM, versions |
-| `binning --output` | assembly metrics, the ERDA URL of each assembly, the new MAGs (the core gives them their EHM codes, with the ERDA URL of their FASTA), versions |
+| `binning --output` | assembly metrics, the ERDA URL of each assembly, the mapping rate of each sample mapped to each assembly (`assembly_mappings`), the new MAGs (the core gives them their EHM codes, with the ERDA URL of their FASTA), versions |
 | `amr --output` | AMR metrics, the ERDA URLs of the gene calls and the hits and loci tables, versions |
 | `quantifying --output` | the mappings, which MAGs dereplication kept, versions |
 | `annotating --output` | taxonomy, GTDB and gene metrics, and how far each MAG was annotated |
@@ -190,7 +190,7 @@ Bridges the assembly and binning step.
 | Direction | What it does |
 |-----------|-------------|
 | `--input` | Reads the batch and its entries from ehi-core, and writes a Drakkar sample info TSV with preprocessed read URLs. |
-| `--output` | Transfers the assemblies and the batch summary tables to `{SFTP_REMOTE_BASE}/ASB/{batch}` and the bins to `{SFTP_REMOTE_BASE}/MAG/{batch}`, both gzipped; writes the assembly metrics and URLs to ehi-core; and creates the new MAGs there. |
+| `--output` | Transfers the assemblies and the batch summary tables to `{SFTP_REMOTE_BASE}/ASB/{batch}` and the bins to `{SFTP_REMOTE_BASE}/MAG/{batch}`, both gzipped; writes the assembly metrics and URLs to ehi-core; writes the mapping rate of every sample mapped to each assembly to the `assembly_mappings` table (created when missing; one row per sample and assembly, so 25 rows for a multicoverage batch of 5 samples; a mapped sample whose preprocessing is not known from the batch's entries is skipped with a warning); and creates the new MAGs there. |
 
 ```bash
 ehio binning --input -b ASB001 -f samples.tsv
