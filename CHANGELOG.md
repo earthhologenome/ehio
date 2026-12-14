@@ -7,8 +7,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- **`ehio binning --mappings`** backfills per-sample mapping rates for finished batches run before 0.14.0, with an optional dry run.
+- No unreleased changes yet.
 
+## [0.14.1] - 2026-12-14
+
+### Added
+
+- **`ehio binning --mappings`** backfills per-sample mapping rates for finished batches run before 0.14.0, with an optional dry run.
 ## [0.14.0] - 2026-12-14
 
 ### Changed
