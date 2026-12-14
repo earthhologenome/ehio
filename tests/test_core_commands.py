@@ -227,6 +227,46 @@ class TestBinningOutput:
             _binning_output(cataloging, assembly_core)
 
 
+class TestBinningMappings:
+    def test_multicoverage_dry_run_and_repeat(self, tmp_path, capsys):
+        entries = [{"assembly_code": f"EHA{i:05d}", "preprocessing_code": f"PR{i:05d}",
+                    "hologenome_code": f"EHI{i:05d}"} for i in range(1, 6)]
+        fake = FakeCoreClient(batches={"ABB0700": {"entries": entries}})
+        (tmp_path / "cataloging.tsv").write_text(
+            "assembly\tsample_mapping_rates\n" + "".join(
+                f"EHA{i:05d}\t" + ";".join(f"EHI{j:05d}:{i * 10 + j}" for j in range(1, 6))
+                + ";EHI99999:3\n" for i in range(1, 6)))
+        args = ["binning", "--mappings", "-b", "ABB0700", "-l", str(tmp_path)]
+        with _configured(fake), patch.object(cli, "_get_drakkar_version", side_effect=AssertionError):
+            assert cli.main(args + ["--dry-run"]) == 0
+            out = capsys.readouterr()
+            assert "ABB0700: would write 25 mapping rows (5 assemblies)" in out.out
+            assert "preprocessing not known for mapped samples: EHI99999" in out.err
+            assert fake.upserts == []
+            assert cli.main(args) == 0
+            first = fake.rows("assembly_mappings")[:]
+            assert len(first) == 25
+            assert {name for changes in fake.upserts for name, _ in changes} == {"assembly_mappings"}
+            assert cli.main(args) == 0
+            assert fake.rows("assembly_mappings")[25:] == first
+            assert "ABB0700: 25 mapping rows (5 assemblies)" in capsys.readouterr().out
+
+    @pytest.mark.parametrize("contents", [None, ""])
+    def test_missing_or_empty_cataloging(self, tmp_path, assembly_core, capsys, contents):
+        if contents is not None:
+            (tmp_path / "cataloging.tsv").write_text(contents)
+        with _configured(assembly_core), pytest.raises(SystemExit) as exc:
+            cli.main(["binning", "--mappings", "-b", "ABB0700", "-l", str(tmp_path)])
+        assert exc.value.code != 0
+        assert "Cataloging TSV not found or empty" in capsys.readouterr().err
+        assert assembly_core.upserts == []
+
+    @pytest.mark.parametrize("modes", [[], ["--input", "--mappings"], ["--output", "--mappings"]])
+    def test_modes_are_exclusive_and_required(self, modes):
+        with pytest.raises(SystemExit):
+            cli._build_parser().parse_args(["binning", "-b", "ABB0700", *modes])
+
+
 @pytest.fixture
 def profiling(tmp_path: Path) -> Path:
     (tmp_path / "profiling_genomes.tsv").write_text("sample\tmapping_percentage\nEHI00001\t71.5\n")

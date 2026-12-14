@@ -419,6 +419,8 @@ def _run_preprocessing_output(args: argparse.Namespace) -> int:
 def cmd_binning(args: argparse.Namespace) -> int:
     if args.input:
         return _run_binning_input(args)
+    if args.mappings:
+        return _run_binning_mappings(args)
     return _run_binning_output(args)
 
 
@@ -517,6 +519,66 @@ def _gzip_into(source: Path, handle) -> None:
         _sh.copyfileobj(fin, gz)
 
 
+def _binning_mapping_rows(entries, fields, assembly_stats):
+    from ehio.metadata import parse_sample_mapping_rates
+
+    preprocessing_by_sample = {}
+    preprocessing_conflicts: dict[str, set[str]] = {}
+    for entry in entries:
+        values = entry.get("fields", entry)
+        sample = str(values.get(fields.sample) or "").strip() if fields.sample else ""
+        preprocessing = values.get("preprocessing_code")
+        if sample and preprocessing:
+            first = preprocessing_by_sample.setdefault(sample, preprocessing)
+            if preprocessing != first:
+                preprocessing_conflicts.setdefault(sample, {first}).add(preprocessing)
+    for sample, codes in preprocessing_conflicts.items():
+        print(f"  Warning: conflicting preprocessing codes for sample '{sample}': "
+              f"{', '.join(sorted(codes))}; using {preprocessing_by_sample[sample]}", file=sys.stderr)
+
+    sample_metrics: list[tuple[str, str | None, dict]] = []
+    seen_mappings: set[tuple[str, str]] = set()
+    missing_samples: set[str] = set()
+    for entry in entries:
+        values = entry.get("fields", entry)
+        entry_code = str(values.get(fields.code, "") or "").strip()
+        if not entry_code:
+            continue
+        assembly = str(values.get(fields.assembly) or entry_code).strip() if fields.assembly else entry_code
+        rates = parse_sample_mapping_rates(str(assembly_stats.get(assembly, {}).get("sample_mapping_rates") or ""))
+        for sample, rate in rates.items():
+            preprocessing = preprocessing_by_sample.get(sample)
+            if not preprocessing:
+                missing_samples.add(sample)
+            elif (assembly, sample) not in seen_mappings:
+                seen_mappings.add((assembly, sample))
+                sample_metrics.append((assembly, preprocessing, {"assembly_mapping_rate": rate}))
+    if missing_samples:
+        print(f"  Warning: preprocessing not known for mapped samples: {', '.join(sorted(missing_samples))}",
+              file=sys.stderr)
+    return sample_metrics
+
+
+def _run_binning_mappings(args: argparse.Namespace) -> int:
+    from ehio.metadata import parse_drakkar_cataloging_tsv
+
+    local_root = Path(args.local_dir).resolve()
+    stats_tsv = local_root / "cataloging.tsv"
+    assembly_stats = parse_drakkar_cataloging_tsv(stats_tsv)
+    if not assembly_stats:
+        _die(f"Cataloging TSV not found or empty: {stats_tsv}")
+    core = _core(args, holds=not args.dry_run)
+    batch = _open_batch("binning", args, core)
+    if not batch.entries:
+        _die(f"No entries found for batch '{args.batch}'.")
+    sample_metrics = _binning_mapping_rows(batch.entries, batch.fields, assembly_stats)
+    if not args.dry_run:
+        core.write(mirror.assembly_mappings(sample_metrics), f"Sample mapping rates of batch '{args.batch}'")
+    prefix = "would write " if args.dry_run else ""
+    print(f"{args.batch}: {prefix}{len(sample_metrics)} mapping rows ({len({row[0] for row in sample_metrics})} assemblies)")
+    return 0
+
+
 def _run_binning_output(args: argparse.Namespace) -> int:
     """Parse cataloging metadata from drakkar output, write to ehi-core, transfer files."""
     from ehio.metadata import (
@@ -567,23 +629,7 @@ def _run_binning_output(args: argparse.Namespace) -> int:
 
     all_metrics: dict[str, dict] = {}
     metrics_by_entry: dict[str, dict] = {}
-    preprocessing_by_sample = {}
-    preprocessing_conflicts: dict[str, set[str]] = {}
-    for entry in entries:
-        fields = entry.get("fields", entry)
-        sample = str(fields.get(ehi_number_field) or "").strip() if ehi_number_field else ""
-        preprocessing = fields.get("preprocessing_code")
-        if sample and preprocessing:
-            first = preprocessing_by_sample.setdefault(sample, preprocessing)
-            if preprocessing != first:
-                preprocessing_conflicts.setdefault(sample, {first}).add(preprocessing)
-    for sample, codes in preprocessing_conflicts.items():
-        print(f"  Warning: conflicting preprocessing codes for sample '{sample}': "
-              f"{', '.join(sorted(codes))}; using {preprocessing_by_sample[sample]}", file=sys.stderr)
-
-    sample_metrics: list[tuple[str, str | None, dict]] = []
-    seen_mappings: set[tuple[str, str]] = set()
-    missing_samples: set[str] = set()
+    sample_metrics = _binning_mapping_rows(entries, batch.fields, assembly_stats)
     for entry in entries:
         fields = entry.get("fields", entry)
         entry_code = str(fields.get(entry_code_field, "") or "").strip()
@@ -605,18 +651,6 @@ def _run_binning_output(args: argparse.Namespace) -> int:
         }
         all_metrics[ehi_number] = metrics
         metrics_by_entry[entry_code] = metrics
-        for sample, rate in sample_rates.items():
-            preprocessing = preprocessing_by_sample.get(sample)
-            if not preprocessing:
-                missing_samples.add(sample)
-            elif (assembly_code, sample) not in seen_mappings:
-                seen_mappings.add((assembly_code, sample))
-                sample_metrics.append((assembly_code, preprocessing, {"assembly_mapping_rate": rate}))
-
-    if missing_samples:
-        print(f"  Warning: preprocessing not known for mapped samples: {', '.join(sorted(missing_samples))}",
-              file=sys.stderr)
-
     run_base = str(cfg.get("RUN_BASE") or "").strip()
     tsv_out: Path | None = None
     if run_base:
@@ -2155,11 +2189,15 @@ def _build_parser() -> argparse.ArgumentParser:
         description=(
             "Input mode:  fetch batch and entries from ehi-core\n"
             "             and write a drakkar sample TSV.\n"
-            "Output mode: transfer bins via lftp and update EHI_ASB_ENTRY (not yet implemented)."
+            "Output mode: transfer results and update ehi-core.\n"
+            "Mappings mode: backfill sample mapping rates in ehi-core."
         ),
         formatter_class=argparse.RawTextHelpFormatter,
     )
-    _add_mode(p_bin)
+    _add_mode(p_bin).add_argument("--mappings", action="store_true",
+        help="Backfill sample mapping rates from a finished batch.")
+    p_bin.add_argument("--dry-run", action="store_true",
+        help="Report mapping rows without writing them (mappings mode).")
     _add_batch(p_bin)
     _add_core_token(p_bin)
     _add_verbose(p_bin)

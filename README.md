@@ -190,12 +190,14 @@ Bridges the assembly and binning step.
 | Direction | What it does |
 |-----------|-------------|
 | `--input` | Reads the batch and its entries from ehi-core, and writes a Drakkar sample info TSV with preprocessed read URLs. |
+| `--mappings` | Backfills per-sample mapping rates in `assembly_mappings` for finished batches run before 0.14.0; use `--dry-run` to preview. |
 | `--output` | Transfers the assemblies and the batch summary tables to `{SFTP_REMOTE_BASE}/ASB/{batch}` and the bins to `{SFTP_REMOTE_BASE}/MAG/{batch}`, both gzipped; writes the assembly metrics and URLs to ehi-core; writes the mapping rate of every sample mapped to each assembly to the `assembly_mappings` table (created when missing; one row per sample and assembly, so 25 rows for a multicoverage batch of 5 samples; a mapped sample whose preprocessing is not known from the batch's entries is skipped with a warning); and creates the new MAGs there. |
 
 ```bash
 ehio binning --input -b ASB001 -f samples.tsv
 drakkar cataloging -f samples.tsv -o /projects/ASB001
 ehio binning --output -b ASB001 --local-dir /projects/ASB001
+ehio binning --mappings -b ASB001 --local-dir /projects/ASB001 [--dry-run]
 ```
 
 **Assembly type.** The batch's assembly type in ehi-core takes `Individual`, `Coassembly` or `Multicoverage`. The grouping itself always comes from the assembly codes of the entries — entries sharing a code are co-assembled by Drakkar — and the type declares what that grouping is meant to be:
