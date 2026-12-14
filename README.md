@@ -102,6 +102,7 @@ What each step writes to it:
 |---|---|
 | any status change (scanning, `set-status`, `stop`, done) | the batch's status |
 | `preprocessing --output` | QC and Nonpareil metrics, the ERDA URLs of the reads and host BAM, versions |
+| `preprocessing --merge` | merged read URLs and counts summed where every source has a value, batch status and ehio version |
 | `binning --output` | assembly metrics, the ERDA URL of each assembly, the mapping rate of each sample mapped to each assembly (`assembly_mappings`), the new MAGs (the core gives them their EHM codes, with the ERDA URL of their FASTA), versions |
 | `amr --output` | AMR metrics, the ERDA URLs of the gene calls and the hits and loci tables, versions |
 | `quantifying --output` | the mappings, which MAGs dereplication kept, versions |
@@ -150,6 +151,7 @@ Bridges the preprocessing step.
 |-----------|-------------|
 | `--input` | Reads the batch and its entries from ehi-core, and writes a Drakkar sample info TSV with columns `sample`, `reads1`, `reads2`, `reference`. Local read paths must exist and remote read URLs must be downloadable, otherwise the command fails before Drakkar starts (`--no-url-check` skips the download check). |
 | `--output` | Transfers the `preprocessing/final/` directory to SFTP and writes the metrics and file URLs of every entry to ehi-core. If the batch ran against a raw reference genome, the Bowtie2 index Drakkar built is archived, uploaded to `{SFTP_REMOTE_BASE}/GEN/{genome_code}.tar.gz` and the genome is flagged as indexed in ehi-core (`PATCH /reference_genomes/{code}`), so later batches on the same host are launched with `-x`. |
+| `--merge` | Combines the preprocessed reads linked to each entry of a Merge batch, uploads the merged reads and writes their URLs and summed counts to ehi-core. |
 
 ```bash
 # Generate drakkar input file for batch PPR001
@@ -161,6 +163,16 @@ drakkar preprocessing -f samples.tsv -o /projects/PPR001
 # Transfer results and update ehi-core
 ehio preprocessing --output -b PPR001 --local-dir /projects/PPR001
 ```
+
+**Merge batches.** A preprocessing batch with Type `Merge` contains new preprocessing entries (PR codes), each linked through `Merged from` to existing finished preprocessings. Run it directly or let `ehio scanning` launch it; no reference genome or Drakkar run is needed:
+
+```bash
+ehio preprocessing --merge -b <batch> -l <staging-directory>
+```
+
+For each entry, ehio downloads the sources' preprocessed reads from ERDA and concatenates the gzip streams in source PR-code order. It uploads `{PR}_M_1.fq.gz` and `{PR}_M_2.fq.gz` to `PPR/{batch}` on ERDA. Assembly and profiling inputs name merged samples by their PR code. A count is summed and written only when every source has it; Nonpareil, host duplicate fraction and the host BAM are not written for merged samples.
+
+A failed merger does not stop the others; the batch ends in Error. Resume retries entries whose two read URLs are not both the expected `{PR}_M_1.fq.gz` / `{PR}_M_2.fq.gz` files. Use `--rerun` to redo all entries, or `--dry-run` to show sources and missing URLs without downloading or writing. Every source file is fully checked as a gzip FASTQ while it is read (a bad or truncated download is fetched once more, then the merger fails), its R1 and R2 read counts must match, and the merged totals must equal the sum of the sources'. Codes from the core must match `[A-Za-z0-9_-]+`; free disk space is checked before each download.
 
 ---
 
@@ -454,9 +466,9 @@ core: only the submission's Log, marked as a test.
 Polls the four batch tables and the ENA submissions in ehi-core for batches whose status matches `SCANNING_TRIGGER_STATUS` (default: `ready`). For each pending batch it finds:
 
 1. Checks whether a `screen` session named after the batch already exists — skips if so.
-2. For preprocessing batches, resolves the reference genome (`-x` indexed tarball, else `-r` raw fasta) and verifies it can be downloaded; if not, the batch is marked `PROCESSING_ERROR_STATUS` and skipped instead of being launched.
+2. For regular preprocessing batches, resolves the reference genome (`-x` indexed tarball, else `-r` raw fasta) and verifies it can be downloaded; if not, the batch is marked `PROCESSING_ERROR_STATUS` and skipped instead of being launched. Merge batches need no reference genome.
 3. Creates a detached `screen` session: `screen -dmS BATCH_NAME bash -c "..."`.
-4. The session runs the full `ehio --input` + `drakkar` command chain.
+4. The session runs the full `ehio --input` + `drakkar` command chain. For a Merge preprocessing batch it runs `ehio preprocessing --merge` without Drakkar instead.
 5. Sets the batch status to `SCANNING_LAUNCHED_STATUS` (default: `running`) in ehi-core.
 
 The core is read through `GET /api/pipeline/{table}/pending`, which takes one `status` parameter per status to look for and matches it however it is capitalised.
@@ -573,6 +585,7 @@ ehi-core
 ```
 ehio preprocessing  --input  -b BATCH [-f samples.tsv] [--no-url-check] [overrides...]
 ehio preprocessing  --output -b BATCH [-l LOCAL_DIR]   [overrides...]
+ehio preprocessing  --merge  -b BATCH [-l LOCAL_DIR] [--rerun] [--dry-run] [overrides...]
 
 ehio binning        --input  -b BATCH [-f samples.tsv] [overrides...]
 ehio binning        --output -b BATCH [-l LOCAL_DIR]   [overrides...]

@@ -240,6 +240,7 @@ def build_script_content(
     annotation_type: str = "all",
     tasks: tuple[str, ...] | None = None,
     modules_init: str = DEFAULT_MODULES_INIT,
+    ppr_merge: bool = False,
 ) -> str:
     """Return the full content of the .sh script written into run_dir.
 
@@ -258,6 +259,7 @@ def build_script_content(
         raise ValueError(f"Unknown module: {module}")
 
     drakkar_sub = DRAKKAR_CMD.get(module, "")
+    merge_script = module == "preprocessing" and ppr_merge
     tasks = ("function",) if reannotate else normalise_dmb_tasks(tasks)
     q = shlex.quote
 
@@ -302,7 +304,7 @@ def build_script_content(
         'echo "=== $(date \'+%Y-%m-%d %H:%M:%S\') ==="\n'
         'echo "=== $(date \'+%Y-%m-%d %H:%M:%S\') ===" >&2\n'
         "\n"
-        + _module_setup_block(modules_init)
+        + ("" if merge_script else _module_setup_block(modules_init))
         + conda_block +
         # A stop marker left by an earlier 'ehio stop' must not silence the
         # error reporting of this launch.
@@ -341,8 +343,20 @@ def build_script_content(
         "}\n"
         "trap _on_exit EXIT\n"
         # Stop here, now that the trap can report the failure to ehi-core.
-        + ('[ "$_EHIO_NO_MODULE" -eq 0 ] || exit 127\n' if modules_init else "")
+        + ('[ "$_EHIO_NO_MODULE" -eq 0 ] || exit 127\n' if modules_init and not merge_script else "")
         + "\n"
+    )
+
+    if merge_script:
+        return header + (
+            f"mkdir -p {q(run_dir)} {q(output_dir)}\n"
+            f"cd {q(output_dir)}\n"
+            f"ehio preprocessing --merge -b {q(batch_name)} -l {q(output_dir)}"
+            + (" --rerun" if rerun else "") + "\n"
+            "_EHIO_SUCCESS=1\n"
+        )
+
+    header += (
         # drakkar reports several of its own errors — a Snakemake lock left
         # behind by a killed batch, an input file it cannot find — by printing
         # a message and returning, which leaves the exit status at 0.  Without
@@ -816,6 +830,7 @@ _CORE_COLUMN = {
     "MAG_DMB_BATCH_BOOST_MEMORY":    "boost_memory",
     "EHI_AMR_BATCH_BOOST_MEMORY":    "boost_memory",
     "EHI_ASB_BATCH_TYPE":            "batch_type",
+    "EHI_PPR_BATCH_TYPE":            "batch_type",
     "MAG_DMB_BATCH_TYPE":            "batch_type",
     "MAG_DMB_BATCH_ANI":             "ani_threshold",
     "MAG_DMB_BATCH_ANNOTATION_TYPE": "annotation_type",
@@ -1000,19 +1015,24 @@ def scan_module(
         script_path = Path(run_dir) / f"{batch_name}.sh"
 
         ref_flag = ""
+        ppr_merge = False
         if module == "preprocessing":
-            try:
-                details = core.client.batch_entries(_CORE_BATCH_TABLE[module], batch_name)
-                code = next((str(entry.get("reference_genome_code") or "").strip()
-                             for entry in details.get("entries", [])
-                             if entry.get("reference_genome_code")), "")
-                ref_flag = _resolve_preprocessing_ref_flag(code, core, verbose=verbose)
-            except (BatchLaunchError, CoreError) as exc:
-                print(f"  [{module}] {batch_name}: ERROR — {exc}", file=sys.stderr)
-                _set_status(module, batch, error_status, sources, dry_run=dry_run)
-                continue
-            ref_desc = ref_flag if ref_flag else "(no reference)"
-            print(f"  [{module}] {batch_name}: reference flag → {ref_desc}", file=sys.stderr)
+            ppr_merge = batch.text("EHI_PPR_BATCH_TYPE").lower() == "merge"
+            if ppr_merge:
+                print(f"  [{module}] {batch_name}: Merge batch", file=sys.stderr)
+            else:
+                try:
+                    details = core.client.batch_entries(_CORE_BATCH_TABLE[module], batch_name)
+                    code = next((str(entry.get("reference_genome_code") or "").strip()
+                                 for entry in details.get("entries", [])
+                                 if entry.get("reference_genome_code")), "")
+                    ref_flag = _resolve_preprocessing_ref_flag(code, core, verbose=verbose)
+                except (BatchLaunchError, CoreError) as exc:
+                    print(f"  [{module}] {batch_name}: ERROR — {exc}", file=sys.stderr)
+                    _set_status(module, batch, error_status, sources, dry_run=dry_run)
+                    continue
+                ref_desc = ref_flag if ref_flag else "(no reference)"
+                print(f"  [{module}] {batch_name}: reference flag → {ref_desc}", file=sys.stderr)
 
         boost_time   = batch.number(_BOOST_TIME_CFG[module])   if module in _BOOST_TIME_CFG   else None
         boost_memory = batch.number(_BOOST_MEMORY_CFG[module]) if module in _BOOST_MEMORY_CFG else None
@@ -1054,6 +1074,7 @@ def scan_module(
             drakkar_conda_env=drakkar_conda_env,
             ppr_fraction=ppr_fraction,
             ppr_nonpareil=ppr_nonpareil,
+            ppr_merge=ppr_merge,
             boost_time=boost_time,
             boost_memory=boost_memory,
             rerun=do_rerun,
@@ -1080,7 +1101,9 @@ def scan_module(
             script_path.write_text(script_content, encoding="utf-8")
             script_path.chmod(0o755)
             print(f"  [{module}] {batch_name}: script written → {script_path}")
-            if do_resume:
+            if ppr_merge:
+                print(f"  [{module}] {batch_name}: Merge batch — no input file needed")
+            elif do_resume:
                 print(f"  [{module}] {batch_name}: resume — skipping input file generation (using existing TSV)")
             elif module == "quantifying" and not {"dereplicate", "profile"} & set(tasks):
                 # A batch that neither dereplicates nor profiles calls neither

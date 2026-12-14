@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import hashlib
 
 import pytest
 from unittest.mock import patch, MagicMock
@@ -278,6 +279,12 @@ class TestBuildScriptContent:
         script = self._script(module="preprocessing")
         assert "ehio preprocessing --input" in script
         assert "drakkar preprocessing" in script
+
+    def test_regular_preprocessing_script_is_unchanged(self):
+        script = self._script()
+        assert hashlib.sha256(script.encode()).hexdigest() == (
+            "8b2a6562ec3e79beec82585060d7e3f9eaf940c481d2988a09fe8fcad0d7e9fe"
+        )
 
     def test_preprocessing_ref_flag_hardwired_indexed(self):
         script = build_script_content(
@@ -799,6 +806,90 @@ def test_launch_reads_the_genome_code_from_batch_entries(tmp_path):
     assert fake.reference_reads == ["G0081"]
     script = (tmp_path / "RUN" / "PPR001" / "PPR001.sh").read_text()
     assert f"-x {indexed}" in script
+
+
+def test_preprocessing_without_batch_type_still_uses_drakkar(tmp_path):
+    from ehio.core import CoreSession
+    from tests.fake_core import FakeCoreClient
+    from ehio.scanning import scan_module
+
+    indexed = tmp_path / "G0081.tar.gz"
+    indexed.write_bytes(b"index")
+    fake = FakeCoreClient(
+        batches={"PPR001": {
+            "row": {"code": "PPR001", "status": "Ready"},
+            "entries": [{"code": "PR00001", "reference_genome_code": "G0081"}],
+        }},
+        genomes={"G0081": {"url_indexed": str(indexed)}},
+    )
+    values = {"EHI_PPR_OUTPUT_BASE": str(tmp_path / "PPR"),
+              "RUN_BASE": str(tmp_path / "RUN")}
+    with patch("ehio.scanning.cfg.get", side_effect=lambda key, default=None: values.get(key, default)), \
+         patch("ehio.scanning.session_exists", return_value=False), \
+         patch("ehio.scanning.launch_screen"):
+        assert scan_module("preprocessing", core=CoreSession(fake)) == (1, 1)
+    script = (tmp_path / "RUN" / "PPR001" / "PPR001.sh").read_text()
+    assert "drakkar preprocessing" in script
+    assert "ehio preprocessing --merge" not in script
+
+
+@pytest.mark.parametrize("status, batch_type, rerun_flag", [
+    ("Ready", "Merge", ""),
+    ("Resume", "merge", ""),
+    ("Rerun", "MERGE", " --rerun"),
+])
+def test_merge_batch_launch_uses_only_ehio(tmp_path, status, batch_type, rerun_flag):
+    from ehio.core import CoreSession
+    from tests.fake_core import FakeCoreClient
+
+    fake = FakeCoreClient(batches={"PPR001": {
+        "row": {"code": "PPR001", "status": status, "batch_type": batch_type,
+                "boost_time": 2, "boost_memory": 3},
+        "entries": [{"code": "PR00001"}],
+    }})
+    values = {"EHI_PPR_OUTPUT_BASE": str(tmp_path / "PPR"),
+              "RUN_BASE": str(tmp_path / "RUN"),
+              "DRAKKAR_PPR_FRACTION": "true", "DRAKKAR_PPR_NONPAREIL": "true"}
+    with patch("ehio.scanning.cfg.get", side_effect=lambda key, default=None: values.get(key, default)), \
+         patch("ehio.scanning.session_exists", return_value=False), \
+         patch("ehio.scanning.launch_screen") as launch:
+        assert scan_module("preprocessing", core=CoreSession(fake)) == (1, 1)
+
+    launch.assert_called_once()
+    assert fake.reference_reads == []
+    assert fake.batch_entries_calls == []
+    assert fake.rows("preprocessing_batches")[0]["values"]["status"] == "Running"
+    output_dir = tmp_path / "PPR" / "PPR001"
+    script = (tmp_path / "RUN" / "PPR001" / "PPR001.sh").read_text()
+    assert f"ehio preprocessing --merge -b PPR001 -l {output_dir}{rerun_flag}\n" in script
+    assert script.count("ehio preprocessing ") == 1
+    assert "drakkar" not in script
+    assert "module purge" not in script
+    assert "module load" not in script
+    assert " -x " not in script and " -r " not in script
+    assert "--fraction" not in script and "--nonpareil" not in script
+    assert "_ehio_require" not in script
+    assert "trap _on_exit EXIT" in script
+    assert "ehio set-status --module preprocessing --batch PPR001 --status Error" in script
+    assert script.index("ehio preprocessing --merge") < script.index("_EHIO_SUCCESS=1")
+
+
+def test_merge_dry_run_shows_type_without_generating_input(tmp_path, capsys):
+    from ehio.core import CoreSession
+    from tests.fake_core import FakeCoreClient
+
+    fake = FakeCoreClient(batches={"PPR001": {
+        "row": {"code": "PPR001", "status": "Ready", "batch_type": "Merge"},
+        "entries": [{"code": "PR00001"}],
+    }})
+    values = {"EHI_PPR_OUTPUT_BASE": str(tmp_path / "PPR"), "RUN_BASE": str(tmp_path / "RUN")}
+    with patch("ehio.scanning.cfg.get", side_effect=lambda key, default=None: values.get(key, default)), \
+         patch("ehio.scanning.session_exists", return_value=False), \
+         patch("ehio.scanning._generate_input_files") as generate:
+        assert scan_module("preprocessing", dry_run=True, verbose=True, core=CoreSession(fake)) == (1, 1)
+    generate.assert_not_called()
+    assert "Merge batch" in capsys.readouterr().err
+    assert fake.upserts == []
 
 
 @pytest.mark.parametrize("genomes, code, message", [

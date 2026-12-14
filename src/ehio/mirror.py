@@ -179,6 +179,25 @@ def preprocessing_files(batch_code: str, code_to_ehi: dict[str, str], uploaded: 
     return units
 
 
+_MERGE_COUNT_COLUMNS = (
+    "reads_pre_fastp", "bases_pre_fastp", "adapter_trimmed_reads",
+    "adapter_trimmed_bases", "reads_post_fastp", "bases_post_fastp",
+    "host_reads", "host_bases", "metagenomic_reads", "metagenomic_bases",
+)
+
+
+def preprocessing_merge(code: str, batch_code: str, sources: list[dict]) -> Unit:
+    """The merged read URLs and counts present in every source preprocessing."""
+    values = {
+        "forward_url": erda_url("PPR", batch_code, f"{code}_M_1.fq.gz"),
+        "reverse_url": erda_url("PPR", batch_code, f"{code}_M_2.fq.gz"),
+    }
+    for column in _MERGE_COUNT_COLUMNS:
+        if sources and all(source.get(column) is not None for source in sources):
+            values[column] = sum(source[column] for source in sources)
+    return [("preprocessings", [row(code, values=values)])]
+
+
 # ---------------------------------------------------------------------------
 # Assembly and binning
 # ---------------------------------------------------------------------------

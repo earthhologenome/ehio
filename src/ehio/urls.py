@@ -141,7 +141,14 @@ def download_url(
     req = urllib.request.Request(str(url).strip(), headers={"User-Agent": _USER_AGENT})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp, part.open("wb") as fh:
+            headers = getattr(resp, "headers", None)
+            length = headers.get("Content-Length") if headers else None
             shutil.copyfileobj(resp, fh, length=1024 * 1024)
+        if length and length.isdecimal() and part.stat().st_size != int(length):
+            raise DownloadError(f"short download: expected {length} bytes, got {part.stat().st_size}")
+    except DownloadError:
+        part.unlink(missing_ok=True)
+        raise
     except urllib.error.HTTPError as exc:
         part.unlink(missing_ok=True)
         raise DownloadError(f"HTTP {exc.code} {exc.reason}") from exc
@@ -154,6 +161,9 @@ def download_url(
     except OSError as exc:
         part.unlink(missing_ok=True)
         raise DownloadError(f"could not be written to {dest}: {exc}") from exc
+    except Exception as exc:
+        part.unlink(missing_ok=True)
+        raise DownloadError(f"download failed: {exc}") from exc
 
     if part.stat().st_size == 0:
         part.unlink(missing_ok=True)

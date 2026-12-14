@@ -167,7 +167,50 @@ def _get_drakkar_version(output_dir: str | Path | None = None) -> str:
 def cmd_preprocessing(args: argparse.Namespace) -> int:
     if args.input:
         return _run_preprocessing_input(args)
+    if args.merge:
+        return _run_preprocessing_merge(args)
     return _run_preprocessing_output(args)
+
+
+def _run_preprocessing_merge(args: argparse.Namespace) -> int:
+    """Concatenate the finished source reads of each merged preprocessing."""
+    from ehio.merge import run_batch
+    from ehio.transfer import SFTPTransfer
+    from ehio.urls import download_url
+
+    core = _core(args, holds=True)
+    batch = _open_batch("preprocessing", args, core)
+    if str(batch.value("batch_type", "batch_type") or "").strip() != "Merge":
+        _die(f"Batch '{args.batch}' is not a Merge preprocessing batch.")
+    if not batch.entries:
+        _die(f"No entries found for batch '{args.batch}'.")
+
+    local_root = Path(args.local_dir).resolve()
+    if args.dry_run:
+        return run_batch(batch.entries, args.batch, local_root,
+                         download=download_url, upload=lambda files: None,
+                         write=core.write, rerun=args.rerun, dry_run=True)
+
+    host = _conf(args, "host", "SFTP_HOST", required=True)
+    user = _conf(args, "user", "SFTP_USER", required=True)
+    port = int(_conf(args, "port", "SFTP_PORT") or 22)
+    identity = _conf(args, "identity", "SFTP_IDENTITY") or None
+    remote_base = _conf(args, "remote_dir", "SFTP_REMOTE_BASE", required=True)
+    _require_cfg("ERDA_SHARE_BASE")
+    remote_dir = f"{remote_base.rstrip('/')}/PPR/{args.batch}"
+    local_root.mkdir(parents=True, exist_ok=True)
+
+    def download(url: str, dest: Path) -> Path:
+        return download_url(url, dest, timeout=600.0)
+
+    def upload(files: list[Path]) -> None:
+        with SFTPTransfer(host=host, username=user, port=port, key_path=identity,
+                          timeout=args.connect_timeout) as xfer:
+            xfer.upload_flat(files, remote_dir, verbose=args.verbose, skip_existing=False)
+
+    return run_batch(batch.entries, args.batch, local_root,
+                     download=download, upload=upload, write=core.write,
+                     rerun=args.rerun)
 
 
 def _run_preprocessing_input(args: argparse.Namespace) -> int:
@@ -2146,12 +2189,12 @@ def _build_parser() -> argparse.ArgumentParser:
         g.add_argument("--port",     metavar="PORT", help="SFTP port (overrides SFTP_PORT).")
         g.add_argument("--identity", "-k", metavar="KEY", help="SSH private key path.")
         g.add_argument("--local-dir", "-l", default=os.getcwd(), metavar="DIR",
-            help="Local drakkar output directory. Default: current directory.")
+            help="Local output or merge staging directory. Default: current directory.")
         g.add_argument("--remote-dir", "-r", metavar="DIR",
             help="Remote base directory for file transfer.")
         if rerun:
             g.add_argument("--rerun", action="store_true",
-                help="Delete the remote archive directory before uploading (use when rerunning a batch).")
+                help="Rerun the batch; merge mode reuploads each merged PR, output mode replaces the remote directory.")
         g.add_argument("--connect-timeout", metavar="SECONDS", type=float, default=300.0,
             help="SFTP connection timeout in seconds (default: 300).")
 
@@ -2160,16 +2203,18 @@ def _build_parser() -> argparse.ArgumentParser:
     # ------------------------------------------------------------------
     p_pre = sub.add_parser(
         "preprocessing",
-        help="Input/output for the preprocessing workflow.",
+        help="Input, output, or merge preprocessing reads.",
         description=(
             "Input mode:  fetch batch and entries from ehi-core,\n"
             "             resolve the reference genome, and write a drakkar sample TSV.\n"
-            "Output mode: parse QC stats from drakkar output, update EHI_PPR_ENTRY,\n"
-            "             and transfer preprocessing/final/ via lftp."
+            "Output mode: parse QC stats from drakkar output, update ehi-core,\n"
+            "             and transfer preprocessing/final/.\n"
+            "Merge mode: concatenate source reads of a Merge batch and upload them."
         ),
         formatter_class=argparse.RawTextHelpFormatter,
     )
-    _add_mode(p_pre)
+    _add_mode(p_pre).add_argument("--merge", action="store_true",
+        help="Merge source reads for each preprocessing in a Merge batch.")
     _add_batch(p_pre)
     _add_core_token(p_pre)
     _add_verbose(p_pre)
@@ -2177,6 +2222,8 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Output sample info TSV for drakkar (input mode). Default: samples.tsv.")
     p_pre.add_argument("--no-url-check", action="store_true",
         help="Skip the download check on the raw-read URLs (input mode).")
+    p_pre.add_argument("--dry-run", action="store_true",
+        help="Show merge sources and missing URLs without downloading or writing (merge mode).")
     _add_sftp_overrides(p_pre)
     p_pre.set_defaults(func=cmd_preprocessing)
 
@@ -2765,6 +2812,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     parser = _build_parser()
     args = parser.parse_args(argv)
+    if args.command == "preprocessing" and args.dry_run and not args.merge:
+        parser.error("--dry-run is only valid with preprocessing --merge")
     if not hasattr(args, "func"):
         parser.print_help()
         return 0

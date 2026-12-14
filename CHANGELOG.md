@@ -7,7 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- No unreleased changes yet.
+- **Merge preprocessing batches** combine existing preprocessed reads into new preprocessing entries, upload the merged reads to ERDA and write their URLs and available summed counts to ehi-core. `ehio scanning` launches them without Drakkar, and Resume retries incomplete entries.
 
 ## [0.14.1] - 2026-12-14
 

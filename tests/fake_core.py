@@ -110,6 +110,11 @@ class FakeCoreClient:
         return [row for changes in self.upserts for name, rows in changes if name == table for row in rows]
 
 
+def merge_batch(entries: list[dict[str, Any]], batch_type: str = "Merge") -> dict[str, Any]:
+    """The core's preprocessing-batch response for merged PR entries."""
+    return {"row": {"code": "PRB0001", "batch_type": batch_type}, "entries": entries}
+
+
 def using(fake: FakeCoreClient):
     """Make every ehio command use `fake` as its ehi-core."""
     from ehio import cli
