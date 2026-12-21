@@ -344,3 +344,144 @@ class TestCoreInputVerification:
 
     def test_remote_urls_and_empty_paths_are_not_checked_locally(self):
         assert self._verify(CORE_ENTRIES + [{"code": "PR00003", "raw_forward_url": ""}]) == []
+
+
+# ---------------------------------------------------------------------------
+# --prefer-local: local copies in place of ERDA URLs
+# ---------------------------------------------------------------------------
+
+import gzip as _gzip
+import os as _os
+import time as _time
+
+from ehio.drakkar import localize_url
+
+ERDA = "https://erda/PPR/PRB1/"
+
+
+def _aged(path: Path, minutes: float = 60) -> Path:
+    old = _time.time() - minutes * 60
+    _os.utime(path, (old, old))
+    return path
+
+
+def _gz(path: Path, data: bytes = b"ACGT\n" * 100) -> Path:
+    path.write_bytes(_gzip.compress(data))
+    return _aged(path)
+
+
+class TestLocalizeUrl:
+    def _run(self, url, local, **kw):
+        lines: list[str] = []
+        resolver = (lambda u: local) if local is not None else (lambda u: None)
+        return localize_url(url, resolver, lines.append, **kw), lines
+
+    def test_valid_copy_replaces_the_url(self, tmp_path: Path):
+        f = _gz(tmp_path / "a_1.fq.gz")
+        value, lines = self._run(ERDA + "a_1.fq.gz", f)
+        assert value == str(f)
+        assert lines == [f"local {f}"]
+
+    def test_missing_copy_keeps_the_url(self, tmp_path: Path):
+        value, lines = self._run(ERDA + "a.gz", tmp_path / "nope.gz")
+        assert value == ERDA + "a.gz"
+        assert lines == ["ERDA (missing)"]
+
+    def test_directory_is_not_a_copy(self, tmp_path: Path):
+        assert self._run(ERDA + "a", tmp_path)[1] == ["ERDA (missing)"]
+
+    def test_empty_copy_keeps_the_url(self, tmp_path: Path):
+        f = tmp_path / "a.bam"
+        f.write_bytes(b"")
+        _aged(f)
+        assert self._run(ERDA + "a.bam", f)[1] == ["ERDA (empty)"]
+
+    def test_too_new_copy_keeps_the_url(self, tmp_path: Path):
+        f = tmp_path / "a.bam"
+        f.write_bytes(b"x")
+        value, lines = self._run(ERDA + "a.bam", f)
+        assert value == ERDA + "a.bam"
+        assert lines == ["ERDA (too-new)"]
+
+    def test_min_age_is_configurable(self, tmp_path: Path):
+        f = tmp_path / "a.bam"
+        f.write_bytes(b"x")
+        assert self._run(ERDA + "a.bam", f, min_age_min=0)[0] == str(f)
+
+    def test_bad_gzip_keeps_the_url(self, tmp_path: Path):
+        f = tmp_path / "a.fq.gz"
+        f.write_bytes(_gzip.compress(b"ACGT\n" * 1000)[:-20])  # truncated
+        _aged(f)
+        assert self._run(ERDA + "a.fq.gz", f)[1] == ["ERDA (gzip-bad)"]
+
+    def test_garbage_gzip_body_is_gzip_bad(self, tmp_path: Path):
+        # Valid header, corrupt deflate stream: zlib.error, not OSError.
+        f = tmp_path / "a.fq.gz"
+        f.write_bytes(_gzip.compress(b"ACGT\n" * 1000)[:10] + b"\xff" * 64)
+        _aged(f)
+        assert self._run(ERDA + "a.fq.gz", f)[1] == ["ERDA (gzip-bad)"]
+
+    def test_gzip_check_can_be_switched_off(self, tmp_path: Path):
+        f = tmp_path / "a.fq.gz"
+        f.write_bytes(b"not gzip")
+        _aged(f)
+        assert self._run(ERDA + "a.fq.gz", f, gzip_check=False)[0] == str(f)
+
+    def test_unmapped_url_keeps_the_url(self):
+        value, lines = self._run("https://erda/ASB/x/a_contigs.fasta.gz", None)
+        assert value == "https://erda/ASB/x/a_contigs.fasta.gz"
+        assert lines == ["ERDA (unmapped)"]
+
+    def test_no_resolver_changes_nothing(self):
+        lines: list[str] = []
+        assert localize_url(ERDA + "a", None, lines.append) == ERDA + "a"
+        assert lines == []
+
+    def test_local_paths_and_empty_cells_pass_through(self):
+        lines: list[str] = []
+        resolver = lambda u: pytest.fail("not a URL")
+        assert localize_url("/data/a.fq.gz", resolver, lines.append) == "/data/a.fq.gz"
+        assert localize_url("", resolver, lines.append) == ""
+        assert lines == []
+
+
+class TestWritersWithResolver:
+    RECORDS = [{"sample": "S1", "r1": ERDA + "S1_1.fq.gz", "r2": ERDA + "S1_2.fq.gz"}]
+
+    def _write(self, tmp_path, resolver):
+        out = tmp_path / "samples.tsv"
+        write_sample_file(self.RECORDS, out, "sample", "r1", "r2", resolver=resolver)
+        return out.read_text().splitlines()
+
+    def test_resolver_none_is_byte_identical(self, tmp_path: Path):
+        out = tmp_path / "samples.tsv"
+        write_sample_file(self.RECORDS, out, "sample", "r1", "r2", resolver=None)
+        assert out.read_bytes() == (
+            b"sample\trawreads1\trawreads2\r\n"
+            b"S1\thttps://erda/PPR/PRB1/S1_1.fq.gz\thttps://erda/PPR/PRB1/S1_2.fq.gz\r\n"
+        )
+
+    def test_local_copy_is_written_per_file_and_logged(self, tmp_path: Path, capsys):
+        r1 = _gz(tmp_path / "S1_1.fq.gz")
+        resolver = lambda u: r1 if u.endswith("S1_1.fq.gz") else tmp_path / "gone.fq.gz"
+        lines = self._write(tmp_path, resolver)
+        assert lines[1] == f"S1\t{r1}\t{ERDA}S1_2.fq.gz"
+        err = capsys.readouterr().err
+        assert f"[prefer-local] S1 S1_1.fq.gz: local {r1}" in err
+        assert "[prefer-local] S1 S1_2.fq.gz: ERDA (missing)" in err
+        assert "1 of 2 files local, 1 from ERDA" in err
+
+    def test_bins_file_uses_the_resolver(self, tmp_path: Path, capsys):
+        mag = _gz(tmp_path / "bin_1.fa.gz")
+        mags = [{"u": "https://erda/MAG/b/bin_1.fa.gz"}, {"u": "https://erda/MAG/b/bin_2.fa.gz"}]
+        out = tmp_path / "mags.tsv"
+        resolver = lambda u: mag if u.endswith("bin_1.fa.gz") else None
+        assert write_bins_file(mags, out, "u", resolver=resolver) == 2
+        assert out.read_text().splitlines() == [str(mag), "https://erda/MAG/b/bin_2.fa.gz"]
+        assert "bin_2.fa.gz: ERDA (unmapped)" in capsys.readouterr().err
+
+    def test_bins_file_without_resolver_is_unchanged(self, tmp_path: Path, capsys):
+        out = tmp_path / "mags.tsv"
+        write_bins_file([{"u": "https://erda/MAG/a.gz"}], out, "u")
+        assert out.read_text() == "https://erda/MAG/a.gz\n"
+        assert capsys.readouterr().err == ""

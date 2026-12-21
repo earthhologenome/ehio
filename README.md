@@ -245,6 +245,23 @@ ehio quantifying --output -b DMB001 --local-dir /projects/DMB001
 
 ---
 
+### Reusing local reads: `--prefer-local`
+
+Opt-in, for `ehio binning --input` and `ehio quantifying --input`. By default the TSVs name ERDA URLs, so Drakkar downloads the preprocessed reads again. With `--prefer-local` (or `PREFER_LOCAL_INPUTS: 'true'`; `--no-prefer-local` overrides the config) ehio writes the copy an upstream `ehio` batch left on this machine instead, `{EHI_PPR_OUTPUT_BASE}/{batch}/preprocessing/final/{name}`, when it is safe to use:
+
+- a regular file inside the output base (a symlink leading out of it is rejected), not empty, and unmodified for `PREFER_LOCAL_MIN_AGE_MIN` minutes (default `10`);
+- for `.gz` files, a streaming gzip test passes (`PREFER_LOCAL_GZIP_CHECK`, default `true`).
+
+Otherwise the ERDA URL is kept. One `[prefer-local]` line per file goes to stderr (`local <path>` or `ERDA (<reason>)`), followed by a summary. `ehio scanning` adds the flag to the scripts it generates only when `PREFER_LOCAL_INPUTS` is on.
+
+It covers preprocessed reads only. Assemblies and MAGs are stored uncompressed under different names locally, and preprocessing raw reads have no upstream ehio batch, so both stay on their URLs. Caveats:
+
+- Local copies exist only while the upstream output has not been cleaned up (`CLEANUP_OUTPUT_DIR`, `'false'` in the shipped config).
+- If the upstream output is removed after the TSV is written and before Drakkar reads it, the batch fails; it does not fall back to ERDA.
+- The core holds no checksum, so the integrity checks are heuristic.
+
+---
+
 ### `ehio annotating`
 
 Bridges the taxonomic and functional annotation step of a DMB batch, which runs after `ehio quantifying --output` in the same output directory.

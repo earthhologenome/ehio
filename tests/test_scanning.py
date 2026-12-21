@@ -1378,3 +1378,41 @@ class TestScanModule:
         found, count, launched, core = self._scan(
             monkeypatch, tmp_path, rows=[{"code": "PPR009", "status": "Ready"}], running=True)
         assert (found, count, launched, core.statuses()) == (1, 0, [], [])
+
+
+class TestPreferLocalFlag:
+    def _script(self, module, **kw):
+        return build_script_content(module, "B001", RUN_DIR, OUT_DIR, "slurm", **kw)
+
+    @pytest.mark.parametrize("module", ["preprocessing", "binning", "quantifying"])
+    def test_flag_is_absent_by_default(self, module):
+        assert "--prefer-local" not in self._script(module)
+
+    @pytest.mark.parametrize("module", ["binning", "quantifying"])
+    def test_flag_is_on_the_input_command_when_enabled(self, module):
+        script = self._script(module, prefer_local=True)
+        line = next(l for l in script.splitlines() if l.startswith(f"ehio {module} --input"))
+        assert "--prefer-local" in line
+
+    def test_preprocessing_reads_nothing_an_upstream_batch_made(self):
+        assert "--prefer-local" not in self._script("preprocessing", prefer_local=True)
+
+    @pytest.mark.parametrize("value, expected", [("true", True), ("false", False), (None, False)])
+    def test_scan_module_reads_the_config_key(self, value, expected, tmp_path):
+        from ehio.core import CoreSession
+        from tests.fake_core import FakeCoreClient
+        from ehio.scanning import scan_module
+
+        fake = FakeCoreClient(batches={"ABB001": {
+            "row": {"code": "ABB001", "status": "Ready", "batch_type": "Individual"},
+            "entries": [{"assembly_code": "EHA001", "hologenome_code": "EHI001"}],
+        }})
+        values = {"EHI_ASB_OUTPUT_BASE": str(tmp_path / "ASB"), "RUN_BASE": str(tmp_path / "RUN")}
+        if value is not None:
+            values["PREFER_LOCAL_INPUTS"] = value
+        with patch("ehio.scanning.cfg.get", side_effect=lambda key, default=None: values.get(key, default)), \
+             patch("ehio.scanning.session_exists", return_value=False), \
+             patch("ehio.scanning.launch_screen"):
+            assert scan_module("binning", core=CoreSession(fake)) == (1, 1)
+        script = (tmp_path / "RUN" / "ABB001" / "ABB001.sh").read_text()
+        assert ("--prefer-local" in script) is expected

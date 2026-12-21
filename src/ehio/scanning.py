@@ -241,6 +241,7 @@ def build_script_content(
     tasks: tuple[str, ...] | None = None,
     modules_init: str = DEFAULT_MODULES_INIT,
     ppr_merge: bool = False,
+    prefer_local: bool = False,
 ) -> str:
     """Return the full content of the .sh script written into run_dir.
 
@@ -254,6 +255,7 @@ def build_script_content(
                  `reannotate` (the Reannotate status) is the function alone
     modules_init — file that defines the 'module' function (MODULES_INIT);
                  sourced when 'module' is missing, '' leaves it alone
+    prefer_local — binning and quantifying input steps get --prefer-local
     """
     if module not in MODULES:
         raise ValueError(f"Unknown module: {module}")
@@ -448,6 +450,7 @@ def build_script_content(
     memory_part = f" --memory-multiplier {boost_memory}" if boost_memory and boost_memory > 1 else ""
     boost_parts = time_part + memory_part
     rerun_flag  = " --rerun" if rerun else ""
+    prefer_local_flag = " --prefer-local" if prefer_local else ""
 
     if module == "preprocessing":
         ref_part       = f" {ref_flag}" if ref_flag else ""
@@ -473,7 +476,7 @@ def build_script_content(
         # binners see a coverage profile per assembly instead of a single depth.
         multicoverage_part = " -c" if multicoverage else ""
         input_step = input_step_of(
-            f"ehio binning --input -b {q(batch_name)} -f {q(tsv_file)}\n", tsv_file,
+            f"ehio binning --input -b {q(batch_name)} -f {q(tsv_file)}{prefer_local_flag}\n", tsv_file,
         )
         return header + (
             input_step
@@ -616,7 +619,7 @@ def build_script_content(
                 f"ehio quantifying --input -b {q(batch_name)}"
                 f" --mags-file {q(mags_file)}"
                 f" --reads-file {q(reads_file)}"
-                f" --quality-file {q(quality_file)}\n",
+                f" --quality-file {q(quality_file)}{prefer_local_flag}\n",
                 mags_file,
             )
             qfy_output_cmd = (
@@ -971,6 +974,7 @@ def scan_module(
 
     ppr_fraction  = _bool_cfg("DRAKKAR_PPR_FRACTION")
     ppr_nonpareil = _bool_cfg("DRAKKAR_PPR_NONPAREIL")
+    prefer_local  = _bool_cfg("PREFER_LOCAL_INPUTS")
 
     if not (output_base and run_base):
         if verbose:
@@ -1075,6 +1079,7 @@ def scan_module(
             ppr_fraction=ppr_fraction,
             ppr_nonpareil=ppr_nonpareil,
             ppr_merge=ppr_merge,
+            prefer_local=prefer_local,
             boost_time=boost_time,
             boost_memory=boost_memory,
             rerun=do_rerun,

@@ -7,6 +7,7 @@ import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 from ehio import __version__
 from ehio import config as cfg
@@ -54,6 +55,55 @@ def _warn(msg: str) -> None:
 
 def _flag_cfg(key: str) -> bool:
     return str(cfg.get(key) or "").strip().lower() in ("true", "1", "yes")
+
+
+def _prefer_local_options(args: argparse.Namespace) -> dict:
+    """Return the write_sample_file / write_bins_file options of --prefer-local.
+
+    Empty unless the option is on (--prefer-local, else PREFER_LOCAL_INPUTS;
+    --no-prefer-local switches it off), which leaves the TSVs as they were.
+
+    The resolver maps an ERDA URL to the file an upstream ehio batch left on
+    this machine.  Only preprocessed reads are mapped: PPR/{batch}/{name} is
+    {EHI_PPR_OUTPUT_BASE}/{batch}/preprocessing/final/{name}, since the files
+    are renamed in place before they are uploaded.  Assemblies and MAGs stay
+    on their URLs: the .fna / .fa the cluster keeps is not the file on ERDA
+    (renamed, gzipped on upload, and located through all_bin_paths.txt).
+    """
+    flag = getattr(args, "prefer_local", None)
+    if not (flag if flag is not None else _flag_cfg("PREFER_LOCAL_INPUTS")):
+        return {}
+    erda = str(cfg.get("ERDA_SHARE_BASE") or "").strip().rstrip("/")
+    ppr_base = str(cfg.get("EHI_PPR_OUTPUT_BASE") or "").strip()
+    ppr_prefix = f"{erda}/PPR/" if erda else ""
+
+    def resolver(url: str) -> Path | None:
+        if not (ppr_base and ppr_prefix and url.startswith(ppr_prefix)):
+            return None
+        # Query and fragment are not part of the file name; the path is unquoted.
+        path = unquote(urlsplit(url).path)
+        prefix_path = urlsplit(ppr_prefix).path
+        if not path.startswith(prefix_path):
+            return None
+        parts = path[len(prefix_path):].split("/")
+        if len(parts) != 2 or not all(parts) or any(p in (".", "..") or "\\" in p for p in parts):
+            return None
+        batch, name = parts
+        # A symlinked batch directory or file must not lead out of the base.
+        base = Path(ppr_base).resolve()
+        candidate = (base / batch / "preprocessing" / "final" / name).resolve()
+        return candidate if candidate.is_relative_to(base) else None
+
+    try:
+        min_age = float(str(cfg.get("PREFER_LOCAL_MIN_AGE_MIN") or "10").strip())
+    except ValueError:
+        min_age = 10.0
+    gzip_text = str(cfg.get("PREFER_LOCAL_GZIP_CHECK") or "true").strip().lower()
+    return {
+        "resolver": resolver,
+        "min_age_min": min_age,
+        "gzip_check": gzip_text not in ("false", "0", "no"),
+    }
 
 
 def _core_token(args: argparse.Namespace) -> str:
@@ -507,6 +557,7 @@ def _run_binning_input(args: argparse.Namespace) -> int:
         reads1_field=fields.reads1,
         reads2_field=fields.reads2,
         assembly_field=fields.assembly,
+        **_prefer_local_options(args),
     )
     _info(f"Wrote {n} samples to {out_path}")
 
@@ -873,7 +924,7 @@ def _run_quantifying_input(args: argparse.Namespace) -> int:
     _info(f"Wrote {n_quality} rows to {quality_path}")
 
     mags_path = Path(args.mags_file)
-    n_mags = write_bins_file(mags, mags_path, bins_field="fasta_url")
+    n_mags = write_bins_file(mags, mags_path, bins_field="fasta_url", **_prefer_local_options(args))
     _info(f"Wrote {n_mags} MAG URLs to {mags_path}")
 
     missing_mags = verify_input_files(mags, "fasta_url", ["fasta_url"])
@@ -898,6 +949,7 @@ def _run_quantifying_input(args: argparse.Namespace) -> int:
         sample_field=fields.sample,
         reads1_field=fields.reads1,
         reads2_field=fields.reads2,
+        **_prefer_local_options(args),
     )
     _info(f"Wrote {n_reads} read entries to {reads_path}")
 
@@ -2254,6 +2306,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Field ID for preprocessed R1 reads URL (overrides EHI_ASB_ENTRY_READS1).")
     p_bin.add_argument("--reads2-field", metavar="FIELD",
         help="Field ID for preprocessed R2 reads URL (overrides EHI_ASB_ENTRY_READS2).")
+    p_bin.add_argument("--prefer-local", dest="prefer_local", action="store_true", default=None,
+        help="Input mode: write the local copy of an upstream file instead of its ERDA URL "
+             "when a valid one exists (default: PREFER_LOCAL_INPUTS).")
+    p_bin.add_argument("--no-prefer-local", dest="prefer_local", action="store_false",
+        help="Input mode: always write ERDA URLs, whatever PREFER_LOCAL_INPUTS says.")
     _add_sftp_overrides(p_bin)
     p_bin.set_defaults(func=cmd_binning)
 
@@ -2292,6 +2349,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_qnt.add_argument("--skip-derep", action="store_true",
         help="Output mode: the batch was profiled with 'drakkar profiling --skip-derep', "
              "so no MAG is recorded as kept by dereplication.")
+    p_qnt.add_argument("--prefer-local", dest="prefer_local", action="store_true", default=None,
+        help="Input mode: write the local copy of an upstream file instead of its ERDA URL "
+             "when a valid one exists (default: PREFER_LOCAL_INPUTS).")
+    p_qnt.add_argument("--no-prefer-local", dest="prefer_local", action="store_false",
+        help="Input mode: always write ERDA URLs, whatever PREFER_LOCAL_INPUTS says.")
     _add_sftp_overrides(p_qnt)
     p_qnt.set_defaults(func=cmd_quantifying)
 

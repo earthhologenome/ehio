@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import csv
+import gzip
 import re
+import sys
+import time
+import zlib
+from urllib.parse import urlsplit
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 # Assembly types declared in the batch record (EHI_ASB_BATCH_TYPE).
 # The grouping itself always comes from the assembly codes of the entries; the
@@ -163,6 +168,89 @@ def _first(value: object) -> str:
     return str(value).strip()
 
 
+# A resolver maps an ERDA URL to the local copy of the same file, or None when
+# the URL is not one ehio can place on disk (--prefer-local).
+Resolver = Callable[[str], "Path | None"]
+
+
+def local_copy_problem(path: Path, min_age_min: float = 10.0, gzip_check: bool = True) -> str:
+    """Return why a local file cannot stand in for its ERDA copy, '' if it can.
+
+    Reasons: missing (not a regular file), empty, too-new (modified less than
+    min_age_min minutes ago, so possibly still being written) and gzip-bad (a
+    .gz file that does not read through to its end).
+    """
+    try:
+        if not path.is_file():
+            return "missing"
+        stat = path.stat()
+    except OSError:
+        return "missing"
+    if stat.st_size == 0:
+        return "empty"
+    if time.time() - stat.st_mtime < min_age_min * 60:
+        return "too-new"
+    if gzip_check and path.name.endswith(".gz"):
+        try:
+            with gzip.open(path, "rb") as fh:
+                while fh.read(1 << 20):
+                    pass
+        except (OSError, EOFError, zlib.error):
+            return "gzip-bad"
+    return ""
+
+
+def localize_url(
+    url: str,
+    resolver: Resolver | None,
+    log: Callable[[str], None],
+    min_age_min: float = 10.0,
+    gzip_check: bool = True,
+) -> str:
+    """Return the local path of a valid local copy of url, else url unchanged.
+
+    Only http(s)/ftp/sftp URLs are considered; anything else (a local path, an
+    empty cell) is returned untouched and not logged.  log receives the outcome,
+    'local <path>' or 'ERDA (<reason>)', for the caller to label.
+    """
+    if resolver is None or not url.startswith(("http://", "https://", "ftp://", "sftp://")):
+        return url
+    local = resolver(url)
+    if local is None:
+        log("ERDA (unmapped)")
+        return url
+    problem = local_copy_problem(Path(local), min_age_min, gzip_check)
+    if problem:
+        log(f"ERDA ({problem})")
+        return url
+    log(f"local {local}")
+    return str(local)
+
+
+def _url_name(value: str) -> str:
+    """File name of a URL or path, without any query or fragment."""
+    return Path(urlsplit(value).path).name or value
+
+
+def _prefer_local_logger(label: str, name: str, counts: list[int]) -> Callable[[str], None]:
+    """Return a logger that prints one '[prefer-local]' line per file to stderr."""
+    def log(outcome: str) -> None:
+        counts[1] += 1
+        if outcome.startswith("local "):
+            counts[0] += 1
+        print(f"[prefer-local] {label} {name}: {outcome}", file=sys.stderr)
+    return log
+
+
+def _prefer_local_summary(path: Path, counts: list[int]) -> None:
+    if counts[1]:
+        print(
+            f"[prefer-local] {path.name}: {counts[0]} of {counts[1]} files local, "
+            f"{counts[1] - counts[0]} from ERDA",
+            file=sys.stderr,
+        )
+
+
 def write_sample_file(
     records: list[dict[str, Any]],
     path: Path,
@@ -170,16 +258,22 @@ def write_sample_file(
     reads1_field: str,
     reads2_field: str,
     assembly_field: str | None = None,
+    resolver: Resolver | None = None,
+    min_age_min: float = 10.0,
+    gzip_check: bool = True,
 ) -> int:
     """Write a drakkar sample info TSV (used by preprocessing and binning).
 
     Columns: sample[, assembly], rawreads1, rawreads2
     When assembly_field is provided an 'assembly' column is written; drakkar
     groups rows with the same assembly value into a co-assembly automatically.
+    With a resolver, each URL that has a valid local copy is replaced by that
+    local path (see localize_url); the choice is logged per file to stderr.
     Returns the number of rows written.
     """
     columns = ["sample", "assembly", "rawreads1", "rawreads2"] if assembly_field else ["sample", "rawreads1", "rawreads2"]
 
+    counts = [0, 0]
     rows = []
     for rec in records:
         fields = rec.get("fields", rec)
@@ -188,6 +282,9 @@ def write_sample_file(
         rawreads2 = _first(fields.get(reads2_field, ""))
         if not sample or not rawreads1:
             continue
+        if resolver is not None:
+            rawreads1 = localize_url(rawreads1, resolver, _prefer_local_logger(sample, _url_name(rawreads1), counts), min_age_min, gzip_check)
+            rawreads2 = localize_url(rawreads2, resolver, _prefer_local_logger(sample, _url_name(rawreads2), counts), min_age_min, gzip_check)
         row: dict[str, str] = {"sample": sample, "rawreads1": rawreads1, "rawreads2": rawreads2}
         if assembly_field:
             row["assembly"] = _first(fields.get(assembly_field, sample))
@@ -198,6 +295,7 @@ def write_sample_file(
         writer = csv.DictWriter(fh, fieldnames=columns, delimiter="\t")
         writer.writeheader()
         writer.writerows(rows)
+    _prefer_local_summary(path, counts)
     return len(rows)
 
 
@@ -426,22 +524,31 @@ def write_bins_file(
     records: list[dict[str, Any]],
     path: Path,
     bins_field: str,
+    resolver: Resolver | None = None,
+    min_age_min: float = 10.0,
+    gzip_check: bool = True,
 ) -> int:
     """Write a bins path file for drakkar profiling/quantifying.
 
-    One bin path per line. Returns the number of paths written.
+    One bin path per line; with a resolver, URLs with a valid local copy are
+    replaced by it (see localize_url). Returns the number of paths written.
     """
+    counts = [0, 0]
     paths = []
     for rec in records:
         fields = rec.get("fields", rec)
         bin_path = str(fields.get(bins_field, "")).strip()
         if bin_path:
+            if resolver is not None:
+                name = _url_name(bin_path)
+                bin_path = localize_url(bin_path, resolver, _prefer_local_logger(name, name, counts), min_age_min, gzip_check)
             paths.append(bin_path)
 
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8") as fh:
         for p in paths:
             fh.write(p + "\n")
+    _prefer_local_summary(path, counts)
     return len(paths)
 
 
