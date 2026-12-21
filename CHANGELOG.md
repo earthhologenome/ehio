@@ -7,8 +7,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- **`--prefer-local` for `ehio binning --input` and `ehio quantifying --input`** writes the local copy of the preprocessed reads (`<EHI_PPR_OUTPUT_BASE>/<batch>/preprocessing/final/<name>`) in place of its ERDA URL when the file is a regular, non-empty, settled (older than `PREFER_LOCAL_MIN_AGE_MIN`, default 10) file inside the output base and, for `.gz`, passes a gzip test; otherwise the URL is kept. Off by default: set `PREFER_LOCAL_INPUTS: 'true'` (`PREFER_LOCAL_GZIP_CHECK` toggles the gzip test), or use `--prefer-local` / `--no-prefer-local`, which override the config. Each file is logged to stderr and `ehio scanning` passes the flag only when the config key is on. Assemblies and MAGs are not covered. A local copy exists only while the upstream output has not been cleaned up, and a batch whose upstream output disappears before Drakkar reads the TSV fails instead of falling back to ERDA. Reaches the HPC after a release and reinstall.
+- No unreleased changes yet.
 
+## [0.16.0] - 2026-12-21
+
+### Added
+
+- **`--prefer-local` for `ehio binning --input` and `ehio quantifying --input`** writes the local copy of the preprocessed reads (`<EHI_PPR_OUTPUT_BASE>/<batch>/preprocessing/final/<name>`) in place of its ERDA URL when the file is a regular, non-empty, settled (older than `PREFER_LOCAL_MIN_AGE_MIN`, default 10) file inside the output base and, for `.gz`, passes a gzip test; otherwise the URL is kept. Off by default: set `PREFER_LOCAL_INPUTS: 'true'` (`PREFER_LOCAL_GZIP_CHECK` toggles the gzip test), or use `--prefer-local` / `--no-prefer-local`, which override the config. Each file is logged to stderr and `ehio scanning` passes the flag only when the config key is on. Assemblies and MAGs are not covered. A local copy exists only while the upstream output has not been cleaned up, and a batch whose upstream output disappears before Drakkar reads the TSV fails instead of falling back to ERDA. Reaches the HPC after a release and reinstall.
 ## [0.15.0] - 2026-12-14
 
 ### Added
